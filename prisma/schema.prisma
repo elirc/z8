@@ -1,0 +1,385 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  PUBLIC_ATTENDEE
+  SPEAKER
+  EVENT_STAFF
+  ORGANIZER_ADMIN
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  LIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum SessionType {
+  KEYNOTE
+  WORKSHOP
+  BREAKOUT
+  PANEL
+}
+
+enum RegistrationStatus {
+  PENDING
+  CONFIRMED
+  WAITLISTED
+  CANCELLED
+  CHECKED_IN
+}
+
+enum SessionSelectionStatus {
+  RESERVED
+  WAITLISTED
+  CANCELLED
+}
+
+enum CheckInScope {
+  EVENT
+  SESSION
+}
+
+enum StaffTaskStatus {
+  OPEN
+  IN_PROGRESS
+  BLOCKED
+  DONE
+}
+
+enum IncidentSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum IncidentStatus {
+  OPEN
+  INVESTIGATING
+  RESOLVED
+}
+
+enum NotificationJobType {
+  REGISTRATION_CONFIRMATION
+  WAITLIST_PROMOTION
+  EVENT_REMINDER
+  EVENT_SUMMARY
+}
+
+enum NotificationJobStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+  CANCELLED
+}
+
+enum UploadKind {
+  EVENT_BANNER
+  SPEAKER_HEADSHOT
+  SESSION_ATTACHMENT
+}
+
+model Organization {
+  id        String        @id @default(cuid())
+  slug      String        @unique
+  name      String
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  users     User[]
+  events    Event[]
+  assets    UploadAsset[]
+}
+
+model User {
+  id                   String                      @id @default(cuid())
+  organizationId       String
+  email                String                      @unique
+  passwordHash         String
+  firstName            String
+  lastName             String
+  role                 UserRole
+  createdAt            DateTime                    @default(now())
+  updatedAt            DateTime                    @updatedAt
+  organization         Organization                @relation(fields: [organizationId], references: [id])
+  sessions             UserSession[]
+  registrations        Registration[]
+  speakerProfile       SpeakerProfile?
+  createdEvents        Event[]                     @relation("EventCreatedBy")
+  registrationChanges  RegistrationStatusHistory[] @relation("RegistrationStatusChangedBy")
+  checkIns             CheckInLog[]                @relation("CheckInByUser")
+  assignedTasks        StaffTask[]                 @relation("TaskAssignee")
+  reportedIncidents    IncidentLog[]               @relation("IncidentReportedBy")
+  incidentAttendances  IncidentLog[]               @relation("IncidentAttendee")
+  attendeeNotesAuthored AttendeeNote[]             @relation("AttendeeNoteAuthor")
+  attendeeNotes        AttendeeNote[]              @relation("AttendeeNoteSubject")
+  adminActions         AdminActionLog[]
+  uploadedAssets       UploadAsset[]
+}
+
+model UserSession {
+  id            String   @id @default(cuid())
+  userId        String
+  sessionToken  String   @unique
+  createdAt     DateTime @default(now())
+  expiresAt     DateTime
+  lastSeenAt    DateTime @default(now())
+  ipAddress     String?
+  userAgent     String?
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model SpeakerProfile {
+  id             String                @id @default(cuid())
+  organizationId String
+  userId         String?               @unique
+  firstName      String
+  lastName       String
+  title          String?
+  company        String?
+  bio            String
+  headshotAssetId String?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  user           User?                 @relation(fields: [userId], references: [id])
+  headshotAsset  UploadAsset?          @relation("SpeakerHeadshot", fields: [headshotAssetId], references: [id])
+  sessions       EventSessionSpeaker[]
+}
+
+model Event {
+  id                    String               @id @default(cuid())
+  organizationId        String
+  slug                  String               @unique
+  title                 String
+  summary               String
+  description           String
+  venue                 String
+  city                  String
+  timezone              String
+  status                EventStatus
+  startsAt              DateTime
+  endsAt                DateTime
+  registrationOpenAt    DateTime
+  registrationCloseAt   DateTime
+  attendeeCapacity      Int
+  bannerAssetId         String?
+  createdById           String
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+  organization          Organization         @relation(fields: [organizationId], references: [id])
+  bannerAsset           UploadAsset?         @relation("EventBanner", fields: [bannerAssetId], references: [id])
+  createdBy             User                 @relation("EventCreatedBy", fields: [createdById], references: [id])
+  sessions              EventSession[]
+  registrations         Registration[]
+  staffTasks            StaffTask[]
+  incidents             IncidentLog[]
+  attendeeNotes         AttendeeNote[]
+  actionLogs            AdminActionLog[]
+  notificationJobs      NotificationJob[]
+  checkIns              CheckInLog[]
+
+  @@index([organizationId, status])
+  @@index([startsAt, status])
+}
+
+model EventSession {
+  id             String                  @id @default(cuid())
+  eventId        String
+  title          String
+  description    String
+  room           String
+  startsAt       DateTime
+  endsAt         DateTime
+  type           SessionType
+  capacity       Int
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  event          Event                   @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  speakers       EventSessionSpeaker[]
+  registrations  RegistrationSession[]
+  checkIns       CheckInLog[]
+  attachments    UploadAsset[]           @relation("SessionAttachment")
+
+  @@index([eventId, startsAt])
+}
+
+model EventSessionSpeaker {
+  sessionId  String
+  speakerId  String
+  createdAt  DateTime       @default(now())
+  session    EventSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  speaker    SpeakerProfile @relation(fields: [speakerId], references: [id], onDelete: Cascade)
+
+  @@id([sessionId, speakerId])
+}
+
+model Registration {
+  id                String                      @id @default(cuid())
+  eventId           String
+  attendeeId        String
+  status            RegistrationStatus
+  confirmationCode  String                      @unique
+  qrCodePayload     String
+  overrideReason    String?
+  staffNotes        String?
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+  checkedInAt       DateTime?
+  event             Event                       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  attendee          User                        @relation(fields: [attendeeId], references: [id], onDelete: Cascade)
+  sessions          RegistrationSession[]
+  statusHistory     RegistrationStatusHistory[]
+  checkIns          CheckInLog[]
+  notificationJobs  NotificationJob[]
+
+  @@unique([eventId, attendeeId])
+  @@index([eventId, status])
+}
+
+model RegistrationSession {
+  registrationId String
+  sessionId      String
+  status         SessionSelectionStatus
+  createdAt      DateTime     @default(now())
+  registration   Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  session        EventSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@id([registrationId, sessionId])
+}
+
+model RegistrationStatusHistory {
+  id             String             @id @default(cuid())
+  registrationId String
+  fromStatus     RegistrationStatus?
+  toStatus       RegistrationStatus
+  reason         String?
+  changedById    String?
+  createdAt      DateTime           @default(now())
+  registration   Registration       @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  changedBy      User?              @relation("RegistrationStatusChangedBy", fields: [changedById], references: [id])
+
+  @@index([registrationId, createdAt])
+}
+
+model CheckInLog {
+  id              String        @id @default(cuid())
+  eventId         String
+  registrationId  String
+  sessionId       String?
+  scope           CheckInScope
+  codeUsed        String
+  checkedInById   String?
+  checkedInAt     DateTime      @default(now())
+  event           Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  registration    Registration  @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  session         EventSession? @relation(fields: [sessionId], references: [id])
+  checkedInBy     User?         @relation("CheckInByUser", fields: [checkedInById], references: [id])
+
+  @@index([eventId, checkedInAt])
+  @@index([registrationId, checkedInAt])
+}
+
+model StaffTask {
+  id           String          @id @default(cuid())
+  eventId      String
+  assigneeId   String?
+  title        String
+  description  String
+  status       StaffTaskStatus
+  dueAt        DateTime?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  event        Event           @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  assignee     User?           @relation("TaskAssignee", fields: [assigneeId], references: [id])
+
+  @@index([eventId, status])
+}
+
+model IncidentLog {
+  id             String           @id @default(cuid())
+  eventId        String
+  attendeeId     String?
+  reportedById   String?
+  title          String
+  description    String
+  severity       IncidentSeverity
+  status         IncidentStatus
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  event          Event            @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  attendee       User?            @relation("IncidentAttendee", fields: [attendeeId], references: [id])
+  reportedBy     User?            @relation("IncidentReportedBy", fields: [reportedById], references: [id])
+}
+
+model AttendeeNote {
+  id          String   @id @default(cuid())
+  eventId     String
+  attendeeId  String
+  authorId    String
+  note        String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  event       Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  attendee    User     @relation("AttendeeNoteSubject", fields: [attendeeId], references: [id], onDelete: Cascade)
+  author      User     @relation("AttendeeNoteAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+}
+
+model AdminActionLog {
+  id          String   @id @default(cuid())
+  eventId     String?
+  actorId     String?
+  entityType  String
+  entityId    String
+  action      String
+  summary     String
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  event       Event?   @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  actor       User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+}
+
+model UploadAsset {
+  id               String            @id @default(cuid())
+  organizationId   String
+  createdById      String?
+  fileName         String
+  mimeType         String
+  storageKey       String
+  publicUrl        String
+  kind             UploadKind
+  createdAt        DateTime          @default(now())
+  organization     Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy        User?             @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  eventBanners     Event[]           @relation("EventBanner")
+  speakerProfiles  SpeakerProfile[]  @relation("SpeakerHeadshot")
+  sessionAttachments EventSession[]  @relation("SessionAttachment")
+}
+
+model NotificationJob {
+  id               String                @id @default(cuid())
+  eventId          String?
+  registrationId   String?
+  type             NotificationJobType
+  status           NotificationJobStatus @default(PENDING)
+  payload          Json
+  runAt            DateTime
+  attempts         Int                   @default(0)
+  lastError        String?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  event            Event?                @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  registration     Registration?         @relation(fields: [registrationId], references: [id], onDelete: SetNull)
+
+  @@index([status, runAt])
+}

@@ -1,0 +1,8 @@
+# z8 registration integrity lab
+
+This course follows one concrete boundary in the registration service: a requested session must exist before a registration is created. The original service filtered unknown IDs away, so a caller asking for `['real-session', 'deleted-session']` could receive a registration that silently represented only part of the request. The staged change creates a set of requested IDs, maps known sessions, and rejects when the known count differs from the requested unique count. Read the implementation in [registration.service.ts](../src/modules/registrations/registration.service.ts) and its original snapshot at [registration.service.ts](snapshots/src/modules/registrations/registration.service.ts).
+
+The runnable lab is [registration-session-selection.test.mjs](../tests/registration-session-selection.test.mjs). It loads the actual TypeScript service with a small repository boundary double and real permission helper. Five cases execute the valid path, an unknown-only request, and a mixed request. The doubles record create, notification, and audit calls so the failure cases prove that the service stops before side effects. This is a service contract check; it does not open Prisma, run Next, or establish database transaction behavior.
+
+Work through the chapters in order. The map identifies callers and data boundaries, the concepts chapter explains set cardinality, and the worked change traces the guard. Later chapters ask you to predict side effects, debug a misleading test, and review the remaining race and validation limits. The verification record reports the exact Node command and five passing subtests.
+
