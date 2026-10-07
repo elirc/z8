@@ -76,6 +76,26 @@ Important routes:
 - `src/app/api/staff/check-ins/route.ts`
 - `src/app/api/reports/overview/route.ts`
 
+Complete route table (all 12 `route.ts` files in the repo):
+
+| Method and path | File | Auth | Permission | Service |
+| --- | --- | --- | --- | --- |
+| `POST /api/auth/login` | `api/auth/login/route.ts` | none | none | `loginWithPassword` |
+| `POST /api/auth/logout` | `api/auth/logout/route.ts` | optional | none | `logoutCurrentSession` |
+| `GET /api/events` | `api/events/route.ts` | none | none | `listPublicEvents` |
+| `GET /api/events/[eventId]` | `api/events/[eventId]/route.ts` | none | none | `getPublicEventDetail` (returns drafts too) |
+| `POST /api/events/[eventId]/registrations` | `api/events/[eventId]/registrations/route.ts` | `requireActor` | `registration:create` | `createRegistration` |
+| `GET /api/admin/events` | `api/admin/events/route.ts` | `requireActor` | `event:read` | `getAdminEventDashboard` |
+| `POST /api/admin/events` | same file | `requireActor` | `event:write` | `createEvent` |
+| `POST /api/admin/events/[eventId]/sessions` | `api/admin/events/[eventId]/sessions/route.ts` | `requireActor` | `session:write` | `createEventSession` |
+| `POST /api/admin/registrations/[registrationId]/status` | `api/admin/registrations/[registrationId]/status/route.ts` | `requireActor` | `registration:override` | `updateRegistrationStatus` |
+| `POST /api/staff/check-ins` | `api/staff/check-ins/route.ts` | `requireActor` | `checkin:write` | `checkInAttendee` |
+| `GET /api/reports/overview` | `api/reports/overview/route.ts` | `requireActor` | `report:read` | `getOverviewReport` |
+| `POST /api/uploads/presign` | `api/uploads/presign/route.ts` | `requireActor` | `upload:write` (in the route) | `buildMockUploadPlan` |
+| `POST /api/internal/jobs/run-due` | `api/internal/jobs/run-due/route.ts` | `x-job-runner-secret` header | none | `processDueNotificationJobs` |
+
+(That is 13 rows because `api/admin/events/route.ts` exports both `GET` and `POST`.)
+
 What route handlers should own:
 
 - request parsing
@@ -191,3 +211,23 @@ The intended lesson is simple:
 
 - durable business state belongs on the server
 - transient interaction state belongs in the client
+
+## Where the UI and the server disagree today
+
+Verified by reading the components next to the services they call:
+
+- **Pages swallow errors.** `src/app/page.tsx:10`, `src/app/admin/page.tsx:21` and `src/app/my/registrations/[registrationId]/page.tsx:25` all end in `.catch(() => [])`, and `src/app/events/[slug]/page.tsx:16` ends in `.catch(() => null)` followed by `notFound()`. A database outage looks like "no events", "no admin events" or a 404. That is friendly for a learning repo with no database, but it hides real failures in production. The empty-state copy in `event-list.tsx:15-17` and `admin/page.tsx:40-42` even says so.
+- **The admin page does not check the role.** `admin/page.tsx:9-19` only checks that a session exists. Because the service only needs `event:read` (every role has it), an attendee sees the event cards; only the reporting card errors.
+- **The login form redirects everyone to `/admin`** (`login-form.tsx:20-22`), including attendees, and pre-fills `admin@northstar.events` / `Password123!` (lines 11-12).
+- **The check-in form only sends `{ eventId, code }`** (`check-in-form.tsx:20`). The service supports `sessionId` but the UI has no field for it, and staff type a raw event ID by hand.
+- **The registration form has no sign-in handling.** An anonymous visitor gets the 401 message `"Authentication required"` from `apiClient` (`api-client.ts:18-21`) with no link to `/login`.
+- **The "my registration" page loads every registration** for the user and filters in memory (`my/registrations/[registrationId]/page.tsx:25-26`). It is correct (it can only find the user's own rows, so there is no IDOR), but it fetches more than it shows.
+- **Nothing links to `/my/registrations/...`.** The registration form shows the confirmation code but not the registration ID or a link.
+- **`apiClient` always sends `Content-Type: application/json`** (`api-client.ts:12-15`), which is why the login route's form-data branch is only reachable from non-JS clients.
+
+## Exercises
+
+1. Goal: list every place a page calls a service directly instead of an API route. **Check:** you find four (`page.tsx`, `events/[slug]/page.tsx`, `admin/page.tsx`, `my/registrations/[registrationId]/page.tsx`) and can say why server components do not need the API route.
+2. Goal: make the admin page internal-only without touching `permissions.ts`. **Check:** the page compares `session.actor.role` and renders the sign-in card for attendees. Then explain why this is weaker than fixing the service permission.
+3. Goal: surface real errors on the home page. **Check:** the `catch` distinguishes "no database configured" from other failures and logs the latter.
+4. Goal: add an optional session field to the check-in form. **Check:** the request body includes `sessionId` only when the field is filled, and the resulting `CheckInLog.scope` is `SESSION`.

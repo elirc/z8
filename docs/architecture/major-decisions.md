@@ -113,3 +113,33 @@ Why this matters for event operations:
 - staff need to know not only the current status, but how it got there
 - check-ins and overrides are operational events, not just booleans
 - reporting becomes easier when state changes are modeled deliberately
+
+Where the code does not yet live up to it: `fromStatus` is never written (`registration.repository.ts:61-65`, `86-92`), and the history, `CheckInLog` and `AdminActionLog` writes are separate statements from the state change, not one transaction. See `database-design.md`.
+
+## Decisions visible in the code (not stated elsewhere)
+
+These are read from how the code is written. They are descriptions of what the code does, not recorded history of why.
+
+### Dependency injection only where tests need it
+
+`registration.service.ts:68-254` exports `createRegistrationService({ repository, recordAudit })`, and the module-level instance is built at lines 256-259. That is what lets `src/tests/registrations/registration.service.test.ts` pass `vi.fn()` repositories without a database. The event, reporting and operations services do **not** use this pattern; they create their repository at module load (`event.service.ts:11`, `reporting.service.ts:7`) and import `db` directly. Testing them would need module mocking. Consistency would be a reasonable follow-up, but the registration service is where the rules are dense enough to justify it.
+
+### `AppError` is the only way to choose an HTTP status
+
+`shared/http.ts:4-13` defines `AppError(message, statusCode = 400, details?)`. Services throw it with 401, 403, 404, 409 and 422; routes never set a status themselves except the success codes (201 on creates). The upside is one error mapper. The downside, documented in `future-risks.md` risk 14, is that every non-`AppError` becomes 500.
+
+### Learning-mode stand-ins instead of real integrations
+
+- uploads: `buildMockUploadPlan` returns a URL under `UPLOADS_BASE_URL` with a note saying to replace it (`upload.service.ts:14`)
+- email: `deliverJob` returns `{ delivered: true, transport: "mock-email" }` (`job-runner.ts:42-47`)
+- seed: `prisma/seed.ts` prints a plan instead of inserting rows
+
+Each stand-in keeps the call shape a real integration would need, so the replacement is local.
+
+### Pages call services directly; client components call routes
+
+Server components (`page.tsx`, `events/[slug]/page.tsx`, `admin/page.tsx`, `my/registrations/[registrationId]/page.tsx`) import services. Client components (`registration-form.tsx`, `check-in-form.tsx`, `reporting-overview.tsx`, `login-form.tsx`) use `apiClient` and React Query. That keeps the permission checks in the service layer for both paths, which is why a missing permission in a service (risk 9) affects the page and the API route equally.
+
+### Sessions in the database instead of signed stateless tokens
+
+Covered in decision 2. The practical consequence visible in code: every authenticated request does a lookup and an update (`session.ts:82` and `88`). Revocation is immediate (delete the row), which a stateless JWT cannot offer without a deny list.

@@ -134,6 +134,7 @@ Why it matters:
 Purpose:
 
 - immutable-ish log of registration state changes
+- in practice only `toStatus`, `reason` and `changedById` are written; `fromStatus` is always null (`registration.repository.ts:61-65`, `86-92`)
 
 Why it exists:
 
@@ -161,8 +162,8 @@ Purpose:
 
 Current state in the repo:
 
-- represented in the schema and creation service
-- not yet fully exposed in UI pages
+- represented in the schema and a creation service (`createStaffTask`, `src/modules/operations/operations.service.ts:6-37`)
+- no API route or page calls that function yet, so no task row can be created through the app
 
 ### `IncidentLog`
 
@@ -172,8 +173,8 @@ Purpose:
 
 Current state in the repo:
 
-- represented in the schema and creation service
-- designed for future event-specific ops pages
+- represented in the schema and a creation service (`createIncident`, `operations.service.ts:39-73`)
+- like `createStaffTask`, it has no caller; it is designed for future event-specific ops pages
 
 ### `AttendeeNote`
 
@@ -193,8 +194,9 @@ Purpose:
 
 Where it matters in code:
 
-- written through `src/modules/shared/audit.service.ts`
-- used by registration, events, and operations services
+- written through `recordAdminAction` in `src/modules/shared/audit.service.ts:13-20`
+- called by the registration service (create, status change, check-in), the event service (event and session creation), and the operations service (which itself has no caller yet)
+- the status-change audit row has no `eventId` (`registration.service.ts:178-189`), so filtering the audit log by event misses overrides
 
 ## Async and file models
 
@@ -227,3 +229,18 @@ Where it matters in code:
 - session selections have their own status separate from event registration
 - staff/admin overrides must leave traces
 - operational workflows should create logs, not silent state changes
+
+## Which invariants the code actually enforces
+
+| Invariant | Enforced by | Holds under concurrency? |
+| --- | --- | --- |
+| one registration per attendee per event | DB unique `(eventId, attendeeId)` plus service pre-check (`registration.service.ts:91-93`) | yes, the DB guarantees it; the loser gets 500 instead of 409 |
+| confirmed count never exceeds `attendeeCapacity` | `decideRegistration` on a count read earlier (`registration.service.ts:43-66`, `108-114`) | no, read-then-insert without a transaction |
+| reserved seats never exceed `EventSession.capacity` | same function, per session | no, same reason |
+| status changes follow `validTransitions` | `registration-policy.ts:5-23` | no, it checks the client-supplied `currentStatus`, not the stored one |
+| only confirmed attendees check in | `registration.service.ts:210-212` | yes for the status check; repeat scans are allowed |
+| a waitlisted event registration has only waitlisted sessions | `decideRegistration` line 57 | at creation only; a later override to `CONFIRMED` leaves sessions `WAITLISTED` |
+| cancelling frees seats | nothing | no; `RegistrationSession` rows stay `RESERVED` |
+| registration window only covers open events | window dates only (`registration.service.ts:95-98`) | the event's `status` is never checked, so a `DRAFT` or `CANCELLED` event with an open window accepts registrations |
+
+The last row deserves a second look: `findEventForRegistration` (`registration.repository.ts:5-29`) loads the event by ID with no status filter, and the public detail route (`event.repository.ts:27-30`) also returns drafts. Anyone who learns a draft event's ID can register for it.
